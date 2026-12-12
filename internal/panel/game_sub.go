@@ -142,6 +142,9 @@ func (s *Server) gameReachableNodes(u *store.User) ([]gameReach, error) {
 		if err := s.st.DB.First(&node, "id = ?", ng.NodeID).Error; err != nil {
 			continue
 		}
+		if !s.levelGateOK(u.ID, node.Level) {
+			continue
+		}
 		if u.GameBillingMode == "time" && !contains(node.AgentFeatures.V, model.GameTimeFeature) {
 			continue
 		}

@@ -345,7 +345,7 @@ function NodeForm({ node, onClose, onSaved }: { node?: Node; onClose: () => void
             <GlassButton size="sm" disabled={busy} onClick={() => run(async () => { await post(`/nodes/${node.id}/net-reset`); set('netUsedGb', 0) }, t('已清零本周期流量'))}>{t('清零')}</GlassButton>
           </div>
         </Field>}
-        <Field label={t('节点等级')} htmlFor="n-level" hint={t('等级不低于它的用户分组可用此节点；0 = 不分级，只按分组 / 用户的单独授权')}><GlassFieldInput inputClassName="mono" id="n-level" type="number" min={0} max={99} value={f.level} onChange={(e) => set('level', e.target.value)} /></Field>
+        <Field label={t('节点等级')} htmlFor="n-level" hint={t('硬门控：用户须有等级不低于它的分组才能用此节点，分组绑定与单独授权也不能绕过；0 = 不分级，只按分组 / 用户的单独授权')}><GlassFieldInput inputClassName="mono" id="n-level" type="number" min={0} max={99} value={f.level} onChange={(e) => set('level', e.target.value)} /></Field>
         <Field label={<>DDNS<ProTag on={ddnsOK} /></>} full hint={t('开启后 Agent 上报的公网 IP 变化时，自动更新「域名与 DDNS」中绑定到此节点的记录；地址为空时订阅使用上报的 IP')}>
           <label className="row small"><Switch label="DDNS" on={f.ddns} disabled={!ddnsOK && !f.ddns} onChange={(v) => set('ddns', v)} />{t('自动跟随节点公网 IP')}</label>
         </Field>
