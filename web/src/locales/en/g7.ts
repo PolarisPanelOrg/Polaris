@@ -132,7 +132,7 @@ const m: Record<string, string> = {
   '面板统计：↓ {rx} · ↑ {tx}。面板从节点接入后才开始统计，可改成服务商后台显示的数值来校准': 'Counted by the panel: ↓ {rx} · ↑ {tx}. Counting starts when the node connects; set this to the provider\'s figure to calibrate',
   '已清零本周期流量': 'Cycle traffic reset',
   '节点等级': 'Node level',
-  '等级不低于它的用户分组可用此节点；0 = 不分级，只按分组 / 用户的单独授权': 'User groups with at least this level can use the node; 0 = no level, only explicit group / user grants',
+  '硬门控：用户须有等级不低于它的分组才能用此节点，分组绑定与单独授权也不能绕过；0 = 不分级，只按分组 / 用户的单独授权': 'Hard gate: a user needs a group at or above this level to use the node — group bindings and direct grants cannot bypass it; 0 = no level, only explicit group / user grants',
   '填了就优先用于订阅（客户端连这个域名），也用于 ACME 证书与 {node.domain}': 'When set, subscriptions use it first (clients connect to this domain); also used for ACME certificates and {node.domain}',
   '等级': 'Level',
   '+ 新建分组': '+ New group',

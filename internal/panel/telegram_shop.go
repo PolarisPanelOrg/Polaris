@@ -75,7 +75,7 @@ func (s *Server) tgPlanLine(p *store.Group) string {
 		parts = append(parts, fmt.Sprintf("%d 台设备", p.DeviceLimit))
 	}
 	var n int64
-	s.st.DB.Raw(`SELECT COUNT(*) FROM nodes WHERE (level > 0 AND level <= ?) OR id IN (SELECT node_id FROM group_nodes WHERE group_id = ?)`, p.Level, p.ID).Scan(&n)
+	s.st.DB.Raw(`SELECT COUNT(*) FROM nodes WHERE (level > 0 AND level <= ?) OR (id IN (SELECT node_id FROM group_nodes WHERE group_id = ?) AND level <= ?)`, p.Level, p.ID, p.Level).Scan(&n)
 	if n > 0 {
 		parts = append(parts, fmt.Sprintf("%d 个节点", n))
 	}

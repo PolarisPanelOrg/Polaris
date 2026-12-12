@@ -120,6 +120,35 @@ func TestGameSpecDelivery(t *testing.T) {
 	}
 }
 
+// A node level above every group the entitled users hold gates the
+// game node as well: no shadow identities are pushed and the node
+// leaves the reachable set, until a user joins a group that reaches
+// the level.
+func TestGameSpecLevelGate(t *testing.T) {
+	s := newTestServer(t)
+	gameBatch2Fixture(t, s)
+	enableGameRole(t, s, "pubg-krjp")
+	s.st.DB.Model(&store.Node{}).Where("id = ?", "n1").Update("level", 99)
+	if got := specUserIDs(specInboundUsers(t, s, "g-in")); len(got) != 0 {
+		t.Fatalf("gated node game users %v, want none", got)
+	}
+	var ua store.User
+	s.st.DB.First(&ua, "id = ?", "u-traffic-all")
+	if reach, err := s.gameReachableNodes(&ua); err != nil || len(reach) != 0 {
+		t.Fatalf("gated reachable = %v, %v; want none", reach, err)
+	}
+	s.st.DB.Create(&store.Group{ID: "g99", Name: "g99", Level: 99})
+	s.st.DB.Create(&store.UserGroup{UserID: "u-traffic", GroupID: "g99"})
+	if got := specUserIDs(specInboundUsers(t, s, "g-in")); !slices.Equal(got, []string{"u-traffic#game"}) {
+		t.Fatalf("after promotion game users %v, want only u-traffic#game", got)
+	}
+	var ut store.User
+	s.st.DB.First(&ut, "id = ?", "u-traffic")
+	if reach, err := s.gameReachableNodes(&ut); err != nil || len(reach) != 1 {
+		t.Fatalf("promoted reachable = %v, %v; want one", reach, err)
+	}
+}
+
 // With the master switch off the game inbound falls back to its
 // ordinary grant-based user set, and the normal inbound's user set is
 // byte-identical whether the game feature is on or off (regression).

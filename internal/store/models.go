@@ -569,10 +569,18 @@ type UserAccess struct {
 // save-time checks existed) can hand it to anyone else or surface a
 // pending/rejected node. Admin nodes (owner_id ” or NULL on rows that
 // predate the column) are unaffected.
-const GrantsSQL = `SELECT ug.user_id AS user_id, gi.inbound_id AS inbound_id FROM user_groups ug JOIN group_inbounds gi ON gi.group_id = ug.group_id JOIN inbounds i ON i.id = gi.inbound_id JOIN nodes n ON n.id = i.node_id WHERE COALESCE(n.owner_id, '') = '' OR (n.owner_id = ug.user_id AND n.review_state = 'approved')
-UNION SELECT ua.user_id, ua.target_id FROM user_accesses ua JOIN inbounds i ON i.id = ua.target_id JOIN nodes n ON n.id = i.node_id WHERE ua.kind = 'inbound' AND (COALESCE(n.owner_id, '') = '' OR (n.owner_id = ua.user_id AND n.review_state = 'approved'))
-UNION SELECT ua.user_id, i.id FROM user_accesses ua JOIN inbounds i ON i.node_id = ua.target_id JOIN nodes n ON n.id = i.node_id WHERE ua.kind = 'node' AND (COALESCE(n.owner_id, '') = '' OR (n.owner_id = ua.user_id AND n.review_state = 'approved'))
-UNION SELECT ug.user_id, i.id FROM user_groups ug JOIN group_nodes gn ON gn.group_id = ug.group_id JOIN inbounds i ON i.node_id = gn.node_id JOIN nodes n ON n.id = i.node_id WHERE COALESCE(n.owner_id, '') = '' OR (n.owner_id = ug.user_id AND n.review_state = 'approved')
+//
+// The node's Level is also a hard gate on admin nodes: when it is above 0,
+// every grant path — explicit group bindings and direct user bindings
+// included — additionally requires the user to hold at least one group
+// whose level reaches the node's. Without that, raising a node's level
+// would not actually revoke anyone who arrived through an explicit
+// binding, and a plan that does not include the node could still use it.
+// Level 0 nodes and user-owned nodes (owner access) are not gated.
+const GrantsSQL = `SELECT ug.user_id AS user_id, gi.inbound_id AS inbound_id FROM user_groups ug JOIN group_inbounds gi ON gi.group_id = ug.group_id JOIN inbounds i ON i.id = gi.inbound_id JOIN nodes n ON n.id = i.node_id WHERE (COALESCE(n.owner_id, '') = '' OR (n.owner_id = ug.user_id AND n.review_state = 'approved')) AND (COALESCE(n.owner_id, '') <> '' OR n.level = 0 OR EXISTS (SELECT 1 FROM user_groups ugx JOIN "groups" gx ON gx.id = ugx.group_id WHERE ugx.user_id = ug.user_id AND gx.level >= n.level))
+UNION SELECT ua.user_id, ua.target_id FROM user_accesses ua JOIN inbounds i ON i.id = ua.target_id JOIN nodes n ON n.id = i.node_id WHERE ua.kind = 'inbound' AND (COALESCE(n.owner_id, '') = '' OR (n.owner_id = ua.user_id AND n.review_state = 'approved')) AND (COALESCE(n.owner_id, '') <> '' OR n.level = 0 OR EXISTS (SELECT 1 FROM user_groups ugx JOIN "groups" gx ON gx.id = ugx.group_id WHERE ugx.user_id = ua.user_id AND gx.level >= n.level))
+UNION SELECT ua.user_id, i.id FROM user_accesses ua JOIN inbounds i ON i.node_id = ua.target_id JOIN nodes n ON n.id = i.node_id WHERE ua.kind = 'node' AND (COALESCE(n.owner_id, '') = '' OR (n.owner_id = ua.user_id AND n.review_state = 'approved')) AND (COALESCE(n.owner_id, '') <> '' OR n.level = 0 OR EXISTS (SELECT 1 FROM user_groups ugx JOIN "groups" gx ON gx.id = ugx.group_id WHERE ugx.user_id = ua.user_id AND gx.level >= n.level))
+UNION SELECT ug.user_id, i.id FROM user_groups ug JOIN group_nodes gn ON gn.group_id = ug.group_id JOIN inbounds i ON i.node_id = gn.node_id JOIN nodes n ON n.id = i.node_id WHERE (COALESCE(n.owner_id, '') = '' OR (n.owner_id = ug.user_id AND n.review_state = 'approved')) AND (COALESCE(n.owner_id, '') <> '' OR n.level = 0 OR EXISTS (SELECT 1 FROM user_groups ugx JOIN "groups" gx ON gx.id = ugx.group_id WHERE ugx.user_id = ug.user_id AND gx.level >= n.level))
 UNION SELECT ug.user_id, i.id FROM user_groups ug JOIN "groups" g ON g.id = ug.group_id JOIN nodes n ON n.level > 0 AND n.level <= g.level JOIN inbounds i ON i.node_id = n.id WHERE COALESCE(n.owner_id, '') = '' OR (n.owner_id = ug.user_id AND n.review_state = 'approved')`
 
 // TrafficHourly keeps hourly traffic per user and node (90 days).
