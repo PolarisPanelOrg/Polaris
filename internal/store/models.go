@@ -574,20 +574,17 @@ type UserAccess struct {
 // pending/rejected node. Admin nodes (owner_id ” or NULL on rows that
 // predate the column) are unaffected.
 //
-// The node's Level is also a hard gate on admin nodes: when it is above 0,
-// every grant path — explicit group bindings and direct user bindings
-// included — additionally requires the user to hold at least one group
-// whose level reaches the node's. Without that, raising a node's level
-// would not actually revoke anyone who arrived through an explicit
-// binding, and a plan that does not include the node could still use it.
-// Level 0 nodes and user-owned nodes (owner access) are not gated.
-// Levels are COALESCE'd to 0 throughout: rows created before the level
-// columns existed carry NULL, which must behave exactly like 0 — a bare
-// comparison against NULL is never true and would gate everything.
-const GrantsSQL = `SELECT ug.user_id AS user_id, gi.inbound_id AS inbound_id FROM user_groups ug JOIN group_inbounds gi ON gi.group_id = ug.group_id JOIN inbounds i ON i.id = gi.inbound_id JOIN nodes n ON n.id = i.node_id WHERE (COALESCE(n.owner_id, '') = '' OR (n.owner_id = ug.user_id AND n.review_state = 'approved')) AND (COALESCE(n.owner_id, '') <> '' OR COALESCE(n.level, 0) = 0 OR EXISTS (SELECT 1 FROM user_groups ugx JOIN "groups" gx ON gx.id = ugx.group_id WHERE ugx.user_id = ug.user_id AND COALESCE(gx.level, 0) >= COALESCE(n.level, 0)))
-UNION SELECT ua.user_id, ua.target_id FROM user_accesses ua JOIN inbounds i ON i.id = ua.target_id JOIN nodes n ON n.id = i.node_id WHERE ua.kind = 'inbound' AND (COALESCE(n.owner_id, '') = '' OR (n.owner_id = ua.user_id AND n.review_state = 'approved')) AND (COALESCE(n.owner_id, '') <> '' OR COALESCE(n.level, 0) = 0 OR EXISTS (SELECT 1 FROM user_groups ugx JOIN "groups" gx ON gx.id = ugx.group_id WHERE ugx.user_id = ua.user_id AND COALESCE(gx.level, 0) >= COALESCE(n.level, 0)))
-UNION SELECT ua.user_id, i.id FROM user_accesses ua JOIN inbounds i ON i.node_id = ua.target_id JOIN nodes n ON n.id = i.node_id WHERE ua.kind = 'node' AND (COALESCE(n.owner_id, '') = '' OR (n.owner_id = ua.user_id AND n.review_state = 'approved')) AND (COALESCE(n.owner_id, '') <> '' OR COALESCE(n.level, 0) = 0 OR EXISTS (SELECT 1 FROM user_groups ugx JOIN "groups" gx ON gx.id = ugx.group_id WHERE ugx.user_id = ua.user_id AND COALESCE(gx.level, 0) >= COALESCE(n.level, 0)))
-UNION SELECT ug.user_id, i.id FROM user_groups ug JOIN group_nodes gn ON gn.group_id = ug.group_id JOIN inbounds i ON i.node_id = gn.node_id JOIN nodes n ON n.id = i.node_id WHERE (COALESCE(n.owner_id, '') = '' OR (n.owner_id = ug.user_id AND n.review_state = 'approved')) AND (COALESCE(n.owner_id, '') <> '' OR COALESCE(n.level, 0) = 0 OR EXISTS (SELECT 1 FROM user_groups ugx JOIN "groups" gx ON gx.id = ugx.group_id WHERE ugx.user_id = ug.user_id AND COALESCE(gx.level, 0) >= COALESCE(n.level, 0)))
+// The grant paths are independent: a group binding, a direct user
+// binding and a level match (group level >= node level, branch five)
+// each grant access on their own — none of them vetoes another. Node
+// and group levels are COALESCE'd to 0 in the level branch: rows
+// created before the level columns existed carry NULL, which must
+// behave exactly like 0 (a bare comparison against NULL is never
+// true and would silently disable the level path).
+const GrantsSQL = `SELECT ug.user_id AS user_id, gi.inbound_id AS inbound_id FROM user_groups ug JOIN group_inbounds gi ON gi.group_id = ug.group_id JOIN inbounds i ON i.id = gi.inbound_id JOIN nodes n ON n.id = i.node_id WHERE (COALESCE(n.owner_id, '') = '' OR (n.owner_id = ug.user_id AND n.review_state = 'approved'))
+UNION SELECT ua.user_id, ua.target_id FROM user_accesses ua JOIN inbounds i ON i.id = ua.target_id JOIN nodes n ON n.id = i.node_id WHERE ua.kind = 'inbound' AND (COALESCE(n.owner_id, '') = '' OR (n.owner_id = ua.user_id AND n.review_state = 'approved'))
+UNION SELECT ua.user_id, i.id FROM user_accesses ua JOIN inbounds i ON i.node_id = ua.target_id JOIN nodes n ON n.id = i.node_id WHERE ua.kind = 'node' AND (COALESCE(n.owner_id, '') = '' OR (n.owner_id = ua.user_id AND n.review_state = 'approved'))
+UNION SELECT ug.user_id, i.id FROM user_groups ug JOIN group_nodes gn ON gn.group_id = ug.group_id JOIN inbounds i ON i.node_id = gn.node_id JOIN nodes n ON n.id = i.node_id WHERE (COALESCE(n.owner_id, '') = '' OR (n.owner_id = ug.user_id AND n.review_state = 'approved'))
 UNION SELECT ug.user_id, i.id FROM user_groups ug JOIN "groups" g ON g.id = ug.group_id JOIN nodes n ON COALESCE(n.level, 0) > 0 AND COALESCE(n.level, 0) <= COALESCE(g.level, 0) JOIN inbounds i ON i.node_id = n.id WHERE COALESCE(n.owner_id, '') = '' OR (n.owner_id = ug.user_id AND n.review_state = 'approved')`
 
 // TrafficHourly keeps hourly traffic per user and node (90 days).

@@ -380,20 +380,6 @@ func gameCovers(userServices, nodeServices []string) bool {
 	return false
 }
 
-// levelGateOK reports whether userID may be served on a node of the
-// given level: level 0 is ungated, otherwise the user needs at least
-// one group whose level reaches the node's — the same hard gate
-// GrantsSQL applies to ordinary grants, so a level raised to keep a
-// node exclusive also binds the game paths below.
-func (s *Server) levelGateOK(userID string, nodeLevel int) bool {
-	if nodeLevel <= 0 {
-		return true
-	}
-	var n int64
-	s.st.DB.Raw(`SELECT COUNT(*) FROM user_groups ug JOIN "groups" g ON g.id = ug.group_id WHERE ug.user_id = ? AND COALESCE(g.level, 0) >= ?`, userID, nodeLevel).Scan(&n)
-	return n > 0
-}
-
 // gameUserServed is the entitlement side of D3's served judgment.
 // Traffic mode is served on any game node. Time mode is served only
 // on a node whose agent has advertised game-time-v1 (batch 4): the
@@ -460,7 +446,7 @@ func (s *Server) gameSpecUsers(node *store.Node, ins []store.Inbound) (map[strin
 	now := time.Now().UTC()
 	for i := range candidates {
 		u := &candidates[i]
-		if !gameUserServed(u, node, now) || !gameCovers(u.GameServices.V, ng.Services.V) || !s.levelGateOK(u.ID, node.Level) {
+		if !gameUserServed(u, node, now) || !gameCovers(u.GameServices.V, ng.Services.V) {
 			continue
 		}
 		shadow := *u

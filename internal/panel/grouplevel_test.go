@@ -88,17 +88,21 @@ func TestGroupLevels(t *testing.T) {
 	}
 }
 
-// TestGroupLevelGate pins the node level as a hard gate: on a level-99 node,
-// explicit group bindings and direct user bindings stop working for users
-// whose groups do not reach the level, while level-0 nodes stay binding-only
-// as before.
+// TestGroupLevelGate pins the independence of the grant paths: on a
+// level-99 node, group bindings and direct user bindings keep working
+// on their own, and the level match is one more path beside them — a
+// user whose group reaches the level gets even unbound nodes, a user
+// below it does not.
 func TestGroupLevelGate(t *testing.T) {
 	s, _, c := newAdminClient(t)
-	for _, id := range []string{"n9", "n0"} {
+	for _, id := range []string{"n9", "n0", "n99"} {
 		s.st.DB.Create(&store.Node{ID: id, Name: id, Address: "203.0.113.9"})
 		s.st.DB.Create(&store.Inbound{ID: "in-" + id, NodeID: id, Tag: "t-" + id, Core: model.CoreXray, Port: 21000, Enabled: true})
 	}
 	if code, out := c.do("PUT", "/nodes/n9", map[string]any{"name": "n9", "address": "203.0.113.9", "level": 99}); code != 200 {
+		t.Fatalf("set node level: %d %v", code, out)
+	}
+	if code, out := c.do("PUT", "/nodes/n99", map[string]any{"name": "n99", "address": "203.0.113.9", "level": 99}); code != 200 {
 		t.Fatalf("set node level: %d %v", code, out)
 	}
 	mkGroup := func(name string, body map[string]any) string {
@@ -117,7 +121,7 @@ func TestGroupLevelGate(t *testing.T) {
 			s.st.DB.Create(&store.UserGroup{UserID: u, GroupID: g})
 		}
 	}
-	// Direct bindings on the gated node, one per kind.
+	// Direct bindings on the level-99 node, one per kind.
 	s.st.DB.Create(&store.UserAccess{UserID: "ulow", Kind: "node", TargetID: "n9"})
 	s.st.DB.Create(&store.UserAccess{UserID: "udirect", Kind: "inbound", TargetID: "in-n9"})
 	reach := func(user string) []string {
@@ -126,16 +130,20 @@ func TestGroupLevelGate(t *testing.T) {
 		sort.Strings(ids)
 		return ids
 	}
-	if got := reach("ulow"); !slices.Equal(got, []string{"in-n0"}) {
-		t.Errorf("ulow reaches %v, want only in-n0 (n9 bindings gated)", got)
+	// Bindings work on their own, whatever the node's level: ulow has
+	// n9 + n0 bound through the low group, but not the unbound n99.
+	if got := reach("ulow"); !slices.Equal(got, []string{"in-n0", "in-n9"}) {
+		t.Errorf("ulow reaches %v, want in-n0 and in-n9 (bindings independent of level)", got)
 	}
-	if got := reach("uboth"); !slices.Equal(got, []string{"in-n0", "in-n9"}) {
-		t.Errorf("uboth reaches %v, want in-n0 and in-n9", got)
+	// The level path adds the unbound n99 for the top-group user.
+	if got := reach("uboth"); !slices.Equal(got, []string{"in-n0", "in-n9", "in-n99"}) {
+		t.Errorf("uboth reaches %v, want in-n0, in-n9 and in-n99 (level path adds unbound)", got)
 	}
-	if got := reach("udirect"); len(got) != 0 {
-		t.Errorf("udirect reaches %v, want nothing (direct binding gated, no qualifying group)", got)
+	// A direct binding needs no group at all.
+	if got := reach("udirect"); !slices.Equal(got, []string{"in-n9"}) {
+		t.Errorf("udirect reaches %v, want only in-n9 (direct binding independent)", got)
 	}
-	// The node spec follows the same gate.
+	// The node spec follows the same rules.
 	spec, err := s.BuildSpec("n9")
 	if err != nil {
 		t.Fatal(err)
@@ -144,12 +152,8 @@ func TestGroupLevelGate(t *testing.T) {
 	for _, u := range spec.Inbounds[0].Users {
 		users = append(users, u.ID)
 	}
-	if !slices.Equal(users, []string{"uboth"}) {
-		t.Fatalf("n9 spec users %v, want only uboth", users)
-	}
-	// Promoting the direct-bound user into a qualifying group opens the gate.
-	s.st.DB.Create(&store.UserGroup{UserID: "udirect", GroupID: top})
-	if got := reach("udirect"); !slices.Equal(got, []string{"in-n9"}) {
-		t.Errorf("after promotion udirect reaches %v, want in-n9", got)
+	sort.Strings(users)
+	if !slices.Equal(users, []string{"uboth", "udirect", "ulow"}) {
+		t.Fatalf("n9 spec users %v, want all three binding holders", users)
 	}
 }
