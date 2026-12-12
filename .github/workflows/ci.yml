@@ -40,7 +40,7 @@ on:
   workflow_call:
     inputs:
       reuse_validated_checks:
-        description: Release verified a successful PR browser/PostgreSQL run for this exact Git tree
+        description: Release verified a fully successful PR run for this exact Git tree; community jobs are skipped, go-pro still runs (its sources move independently)
         type: boolean
         default: false
     # Callers passing secrets explicitly must find them declared here:
@@ -81,6 +81,7 @@ jobs:
           CI_SCOPE_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 .github/scripts/ci-scope.py
   mirror-tests:
+    if: inputs.reuse_validated_checks != true
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -101,7 +102,7 @@ jobs:
   # The Go suites run as parallel jobs (they took ~22 minutes back to back).
   go:
     needs: changes
-    if: needs.changes.outputs.go == 'true'
+    if: needs.changes.outputs.go == 'true' && inputs.reuse_validated_checks != true
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -131,7 +132,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      # The pinned core binaries change only when the fetch step below
+      # changes its versions: bump the key together with any pin change.
+      - uses: actions/cache@v4
+        id: cores
+        with:
+          path: /tmp/cores
+          key: cores-full-v1-${{ runner.os }}
       - name: Fetch real cores for integration tests
+        if: steps.cores.outputs.cache-hit != 'true'
         run: |
           mkdir -p /tmp/cores && cd /tmp/cores
           # GitHub's release CDN intermittently rejects runner IPs
@@ -160,7 +169,9 @@ jobs:
           chmod +x pebble/pebble
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
-      - run: go test -timeout=20m -count=1 ./...
+      # internal/panel runs in the go-panel shard jobs; this job
+      # covers every other package.
+      - run: go test -timeout=20m -count=1 $(go list ./... | grep -v '/internal/panel$')
         env:
           POLARIS_XRAY_BIN: /tmp/cores/xray/xray
           POLARIS_XRAY_EGRESS_BIN: /tmp/cores/xray-egress/xray
@@ -172,6 +183,99 @@ jobs:
           POLARIS_PEBBLE_DIR: /tmp/cores/pebble
       - name: Firewall test with real iptables (isolated network namespace)
         run: go test -c -o /tmp/agent.test ./internal/agent && sudo env POLARIS_FW_REAL=1 unshare -n /tmp/agent.test -test.run TestFirewallIptablesReal -test.v
+  # internal/panel is the suite's long pole; it runs as deterministic
+  # shards in parallel instead of inside the go job. The split hashes
+  # the test name, so every test lands in exactly one shard.
+  go-panel:
+    needs: changes
+    if: needs.changes.outputs.go == 'true' && inputs.reuse_validated_checks != true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: polaris
+          POSTGRES_PASSWORD: polaris
+          POSTGRES_DB: polaris
+        ports: ['5432:5432']
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=2g
+          --health-cmd "pg_isready -U polaris" --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      POLARIS_TEST_POSTGRES_DSN: postgres://polaris:polaris@127.0.0.1:5432/polaris?sslmode=disable
+      POLARIS_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/cache@v4
+        id: cores
+        with:
+          path: /tmp/cores
+          key: cores-full-v1-${{ runner.os }}
+      - name: Fetch real cores for integration tests
+        if: steps.cores.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /tmp/cores && cd /tmp/cores
+          curlr() { curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 20 "$@"; }
+          curlr -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v26.3.27/Xray-linux-64.zip && unzip -q xray.zip -d xray
+          curlr -o xray-egress.zip https://github.com/XTLS/Xray-core/releases/download/v26.5.9/Xray-linux-64.zip && unzip -q xray-egress.zip -d xray-egress
+          curlr -o sing-box.tar.gz https://github.com/SagerNet/sing-box/releases/download/v1.13.5/sing-box-1.13.5-linux-amd64.tar.gz && tar xzf sing-box.tar.gz
+          curlr -o mihomo.gz https://github.com/MetaCubeX/mihomo/releases/download/v1.19.15/mihomo-linux-amd64-v1.19.15.gz && gunzip -c mihomo.gz > mihomo && chmod +x mihomo
+          mkdir -p caddy
+          curlr -o caddy.tar.gz https://github.com/caddyserver/caddy/releases/download/v2.10.2/caddy_2.10.2_linux_amd64.tar.gz
+          echo '5c218bc34c9197369263da7e9317a83acdbd80ef45d94dca5eff76e727c67cdd  caddy.tar.gz' | sha256sum -c -
+          tar xzf caddy.tar.gz -C caddy caddy
+          curlr -o cloudflared https://github.com/cloudflare/cloudflared/releases/download/2026.10.7/cloudflared-linux-amd64
+          echo '1f99fb518b83dec2ba8d870a7cc991d82a77e6196295a3d2754ba17ab9f91872  cloudflared' | sha256sum -c -
+          chmod +x cloudflared
+          mkdir -p gost && curlr -o gost.tar.gz https://github.com/go-gost/gost/releases/download/v3.2.6/gost_3.2.6_linux_amd64.tar.gz && tar xzf gost.tar.gz -C gost
+          mkdir -p pebble && curlr -o pebble.tar.gz https://github.com/letsencrypt/pebble/releases/download/v2.7.0/pebble-linux-amd64.tar.gz && tar xzf pebble.tar.gz -C pebble --strip-components=3
+          B=https://raw.githubusercontent.com/letsencrypt/pebble/v2.7.0/test
+          curlr -o pebble/config.json $B/config/pebble-config.json
+          curlr -o pebble/cert.pem $B/certs/localhost/cert.pem
+          curlr -o pebble/key.pem $B/certs/localhost/key.pem
+          curlr -o pebble/pebble.minica.pem $B/certs/pebble.minica.pem
+          chmod +x pebble/pebble
+      - name: Panel tests (shard ${{ matrix.shard }} of 2)
+        env:
+          SHARD: ${{ matrix.shard }}
+          POLARIS_XRAY_BIN: /tmp/cores/xray/xray
+          POLARIS_XRAY_EGRESS_BIN: /tmp/cores/xray-egress/xray
+          POLARIS_SINGBOX_BIN: /tmp/cores/sing-box-1.13.5-linux-amd64/sing-box
+          POLARIS_MIHOMO_BIN: /tmp/cores/mihomo
+          POLARIS_GOST_BIN: /tmp/cores/gost/gost
+          POLARIS_CADDY_BIN: /tmp/cores/caddy/caddy
+          POLARIS_CLOUDFLARED_BIN: /tmp/cores/cloudflared
+          POLARIS_PEBBLE_DIR: /tmp/cores/pebble
+        run: |
+          mapfile -t all < <(go test -list '.*' ./internal/panel/ | grep -E '^(Test|Example|Fuzz)')
+          sel=()
+          for t in "${all[@]}"; do
+            h=$(printf '%s' "$t" | cksum | cut -d' ' -f1)
+            if [ $((h % 2)) -eq $((SHARD - 1)) ]; then sel+=("$t"); fi
+          done
+          echo "shard $SHARD runs ${#sel[@]} of ${#all[@]} panel tests"
+          if [ "${#all[@]}" -eq 0 ] || [ "${#sel[@]}" -eq 0 ]; then
+            echo "::error::empty shard selection — refusing to pass with no tests run"
+            exit 1
+          fi
+          pat=$(IFS='|'; echo "${sel[*]}")
+          go test -timeout=20m -count=1 -run "^(${pat})$" ./internal/panel/
   go-postgres:
     needs: changes
     if: needs.changes.outputs.postgres == 'true' && inputs.reuse_validated_checks != true
@@ -206,7 +310,7 @@ jobs:
           POLARIS_TEST_ALL_POSTGRES: '1'
   go-redis:
     needs: changes
-    if: needs.changes.outputs.redis == 'true'
+    if: needs.changes.outputs.redis == 'true' && inputs.reuse_validated_checks != true
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -259,7 +363,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - uses: actions/cache@v4
+        id: cores
+        with:
+          path: /tmp/cores
+          key: cores-pro-v1-${{ runner.os }}
       - name: Fetch real cores for integration tests
+        if: steps.cores.outputs.cache-hit != 'true'
         run: |
           mkdir -p /tmp/cores && cd /tmp/cores
           # GitHub's release CDN intermittently rejects runner IPs
@@ -291,7 +401,7 @@ jobs:
           scripts/pro.sh clean
   mihomo-accounting:
     needs: changes
-    if: needs.changes.outputs.protocols == 'true'
+    if: needs.changes.outputs.protocols == 'true' && inputs.reuse_validated_checks != true
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -315,7 +425,7 @@ jobs:
           POLARIS_MIHOMO_COUNTER_BIN: /tmp/mihomo-counters
   singbox-diagnostics:
     needs: changes
-    if: needs.changes.outputs.protocols == 'true'
+    if: needs.changes.outputs.protocols == 'true' && inputs.reuse_validated_checks != true
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -337,7 +447,7 @@ jobs:
           POLARIS_SINGBOX_DIAGNOSTIC_BIN: /tmp/diagnostic-singbox
   snell:
     needs: changes
-    if: needs.changes.outputs.protocols == 'true'
+    if: needs.changes.outputs.protocols == 'true' && inputs.reuse_validated_checks != true
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -381,7 +491,7 @@ jobs:
           scripts/pro.sh clean
   web:
     needs: changes
-    if: needs.changes.outputs.web == 'true'
+    if: needs.changes.outputs.web == 'true' && inputs.reuse_validated_checks != true
     runs-on: ubuntu-latest
     permissions:
       contents: read

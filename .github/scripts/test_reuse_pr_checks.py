@@ -72,6 +72,29 @@ class ReuseTests(unittest.TestCase):
                 self.artifact = artifact
                 self.assertIsNone(self.check())
 
+    def test_tree_scan_matches_a_later_run_and_skips_forks(self):
+        # head=None: recent successful PR runs are scanned; a fork run
+        # is skipped without downloading its proof, the next run's
+        # matching proof wins.
+        good = dict(self.run, id=789, run_attempt=1)
+        fork = dict(self.run, id=555, run_attempt=1, head_repository=dict(full_name='fork/Polaris'))
+        artifact = dict(self.artifact, name='pr-validated-tree-1')
+        seen = []
+
+        def request(path, binary=False):
+            seen.append(path)
+            if '/workflows/ci.yml/runs?' in path:
+                self.assertNotIn('head_sha', path)
+                return dict(workflow_runs=[fork, good])
+            if '/runs/789/artifacts' in path:
+                return dict(artifacts=[artifact])
+            if '/artifacts/456/zip' in path or path.endswith('/zip'):
+                return self.proof
+            raise AssertionError(path)
+
+        self.assertEqual(reuse.reusable_run(REPO, TREE, None, request), 789)
+        self.assertFalse(any('/runs/555/' in p for p in seen))
+
     def test_changed_tree_and_unexpected_zip_entries_are_rejected(self):
         for proof in [archive('d'*40), archive('a'), archive(filename='../validated-tree.txt'), archive(extra=True)]:
             with self.subTest(proof=proof):
@@ -89,10 +112,17 @@ class ReuseTests(unittest.TestCase):
                 reuse.main()
             return output.read_text(), git.call_count, verify.call_count
 
-    def test_manual_tags_and_direct_pushes_always_run_full_suite(self):
+    def test_manual_and_tags_always_run_full_suite(self):
         for event, ref in [('workflow_dispatch', 'refs/heads/main'), ('push', 'refs/tags/v1.0.0')]:
             self.assertEqual(self.invoke(event, ref), ('reuse=false\n', 0, 0))
-        self.assertEqual(self.invoke(parents=HEAD), ('reuse=false\n', 2, 0))
+
+    def test_squash_or_direct_push_falls_back_to_the_tree_scan(self):
+        # One parent: no PR head to look up, so main resolves the tree
+        # and asks reusable_run to scan by tree (head=None).
+        output, git_calls, verify_calls = self.invoke(parents=HEAD)
+        self.assertEqual(output, 'reuse=true\n')
+        self.assertEqual(git_calls, 3)
+        self.assertEqual(verify_calls, 1)  # tree scan only
 
     def test_main_merge_uses_proof_but_api_and_archive_errors_fall_back(self):
         self.assertEqual(self.invoke(), ('reuse=true\n', 3, 1))
