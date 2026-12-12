@@ -162,7 +162,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
-      - name: Reuse successful PR browser/PostgreSQL checks only for the exact release tree
+      - name: Reuse successful PR checks for the exact release tree (community jobs; go-pro still runs)
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}
@@ -183,11 +183,13 @@ jobs:
   # The professional edition is compiled with the polaris-pro sources
   # (-tags pro) and needs a license; it is skipped, with a warning, when the
   # PRO_TOKEN secret is not set.
-  binaries:
-    needs: [version, test]
+  # The build runs in parallel with the test suite (it only needs the
+  # version); publishing below still waits for green tests.
+  build-binaries:
+    needs: version
     # Tag releases, manual runs, and merges to main all publish; the
     # version job already decided the version (and the skips) above.
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch')
+    if: needs.version.outputs.skip != 'true' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -286,6 +288,22 @@ jobs:
             tar -xzf dist/polaris-panel-pro-${VERSION}-linux-amd64.tar.gz -C /tmp/p polaris
             /tmp/p/polaris --version | tee /dev/stderr | grep -qx "polaris ${VERSION} pro"
           fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: dist/*
+          retention-days: 1
+
+  publish:
+    needs: [version, test, build-binaries]
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist
       - name: Release only the newest commit on main
         id: latest
         if: github.event_name == 'push' && github.ref_type == 'branch'
@@ -341,17 +359,71 @@ jobs:
               || echo "::warning::failed to prune release $id"
           done
 
-  image:
-    needs: [version, test]
-    # Tag releases, manual runs, and merges to main all publish; the
-    # version job already decided the version (and the skips) above.
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch')
+  # Images build in parallel with the tests and land under a staging
+  # tag; publish-image re-tags them once tests are green (a registry
+  # copy, no rebuild).
+  build-image:
+    needs: version
+    if: needs.version.outputs.skip != 'true' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch'))
     runs-on: ubuntu-latest
     strategy:
       matrix:
         edition: [community, pro]
     steps:
       - uses: actions/checkout@v4
+      - name: Add the professional sources (polaris-pro)
+        id: pro
+        if: matrix.edition == 'pro'
+        env:
+          PRO_TOKEN: ${{ secrets.PRO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PRO_TOKEN}" ]; then
+            echo "::warning::PRO_TOKEN is not set: no professional image"
+            echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          git clone -q --depth 1 "https://x-access-token:${PRO_TOKEN}@github.com/cuijianzhuang/polaris-pro.git" "$RUNNER_TEMP/polaris-pro"
+          scripts/pro.sh copy "$RUNNER_TEMP/polaris-pro"
+          rm -rf "$RUNNER_TEMP/polaris-pro"
+      - uses: docker/setup-qemu-action@v3
+        if: steps.pro.outputs.skip != 'true'
+      - uses: docker/setup-buildx-action@v3
+        if: steps.pro.outputs.skip != 'true'
+      - uses: docker/login-action@v3
+        if: steps.pro.outputs.skip != 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        if: steps.pro.outputs.skip != 'true'
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=staging-${{ matrix.edition }}
+      - uses: docker/build-push-action@v6
+        if: steps.pro.outputs.skip != 'true'
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ needs.version.outputs.version }}
+            BUILDDATE=${{ needs.version.outputs.builddate }}
+            LICENSE_PUBKEYS=${{ secrets.LICENSE_PUBKEYS }}
+            LICENSE_SERVER=${{ vars.LICENSE_SERVER }}
+            TAGS=${{ matrix.edition == 'pro' && 'pro' || '' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.edition }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.edition }}
+
+  publish-image:
+    needs: [version, test, build-image]
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch')
+    runs-on: ubuntu-latest
+    steps:
       - name: Release only the newest commit on main
         id: latest
         if: github.event_name == 'push' && github.ref_type == 'branch'
@@ -370,56 +442,33 @@ jobs:
           else
             echo "stale=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Add the professional sources (polaris-pro)
-        id: pro
-        if: matrix.edition == 'pro'
-        env:
-          PRO_TOKEN: ${{ secrets.PRO_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "${PRO_TOKEN}" ]; then
-            echo "::warning::PRO_TOKEN is not set: no professional image"
-            echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          git clone -q --depth 1 "https://x-access-token:${PRO_TOKEN}@github.com/cuijianzhuang/polaris-pro.git" "$RUNNER_TEMP/polaris-pro"
-          scripts/pro.sh copy "$RUNNER_TEMP/polaris-pro"
-          rm -rf "$RUNNER_TEMP/polaris-pro"
-      - uses: docker/setup-qemu-action@v3
-        if: steps.pro.outputs.skip != 'true' && steps.latest.outputs.stale != 'true'
       - uses: docker/setup-buildx-action@v3
-        if: steps.pro.outputs.skip != 'true' && steps.latest.outputs.stale != 'true'
+        if: steps.latest.outputs.stale != 'true'
       - uses: docker/login-action@v3
-        if: steps.pro.outputs.skip != 'true' && steps.latest.outputs.stale != 'true'
+        if: steps.latest.outputs.stale != 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        if: steps.pro.outputs.skip != 'true' && steps.latest.outputs.stale != 'true'
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}
-          # community: 1.2.3, 1.2, latest — pro: 1.2.3-pro, 1.2-pro, latest-pro
-          flavor: |
-            latest=false
-            suffix=${{ matrix.edition == 'pro' && '-pro' || '' }}
-          tags: |
-            type=semver,pattern={{version}},value=${{ needs.version.outputs.version }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ needs.version.outputs.version }},enable=${{ needs.version.outputs.prerelease != 'true' }}
-            type=raw,value=latest,enable=${{ needs.version.outputs.prerelease != 'true' }}
-      - uses: docker/build-push-action@v6
-        if: steps.pro.outputs.skip != 'true' && steps.latest.outputs.stale != 'true'
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: |
-            VERSION=${{ needs.version.outputs.version }}
-            BUILDDATE=${{ needs.version.outputs.builddate }}
-            LICENSE_PUBKEYS=${{ secrets.LICENSE_PUBKEYS }}
-            LICENSE_SERVER=${{ vars.LICENSE_SERVER }}
-            TAGS=${{ matrix.edition == 'pro' && 'pro' || '' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.edition }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.edition }}
+      - name: Re-tag the staging images as this release
+        if: steps.latest.outputs.stale != 'true'
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          ver="${VERSION#v}"
+          mm="${ver%.*}"
+          for ed in community pro; do
+            src="${repo}:staging-${ed}"
+            if ! docker buildx imagetools inspect "$src" >/dev/null 2>&1; then
+              echo "no staging image for ${ed} (skipped at build time)"; continue
+            fi
+            suffix=""; [ "$ed" = pro ] && suffix="-pro"
+            tags=(-t "${repo}:${ver}${suffix}")
+            if [ "$PRERELEASE" != "true" ]; then
+              tags+=(-t "${repo}:${mm}${suffix}" -t "${repo}:latest${suffix}")
+            fi
+            docker buildx imagetools create "${tags[@]}" "$src"
+          done
