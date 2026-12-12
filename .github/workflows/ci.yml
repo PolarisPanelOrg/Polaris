@@ -103,6 +103,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     timeout-minutes: 30
     services:
       postgres:
@@ -174,6 +176,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.postgres == 'true' && inputs.reuse_validated_checks != true
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     timeout-minutes: 25
     services:
       postgres:
@@ -204,6 +208,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.redis == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     services:
       redis:
         image: redis:7
@@ -226,6 +232,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.pro == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     services:
       postgres:
         image: postgres:16
@@ -285,6 +293,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.protocols == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -307,6 +317,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.protocols == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -327,6 +339,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.protocols == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -369,6 +383,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - name: Build the Docker frontend with shared probe assets
@@ -408,6 +424,8 @@ jobs:
     # Real server-backed tests; mocked UI workflows run separately.
     # The pinned image includes browser binaries and their Ubuntu libraries.
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

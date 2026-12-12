@@ -1,7 +1,9 @@
 package panel
 
 import (
+	"context"
 	"encoding/xml"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -202,5 +204,26 @@ func TestBackupS3Store(t *testing.T) {
 	_, info = adminA.do("GET", "/backup", nil)
 	if info["storeError"] == "" || len(info["files"].([]any)) != 0 {
 		t.Fatalf("unreachable store: %v", info)
+	}
+}
+
+// TestLocalStorePathGuard pins the containment rule: a backup name is a
+// bare file name, and anything resolving outside the store directory
+// (or into a subdirectory) is reported as not found.
+func TestLocalStorePathGuard(t *testing.T) {
+	l := &localStore{dir: t.TempDir()}
+	for _, name := range []string{"../secret", "..", "sub/dir", "/etc/passwd", ""} {
+		if _, err := l.path(name); !errors.Is(err, errBackupNotFound) {
+			t.Fatalf("path(%q): %v", name, err)
+		}
+		if _, _, err := l.open(context.Background(), name); !errors.Is(err, errBackupNotFound) {
+			t.Fatalf("open(%q): %v", name, err)
+		}
+		if err := l.remove(context.Background(), name); !errors.Is(err, errBackupNotFound) {
+			t.Fatalf("remove(%q): %v", name, err)
+		}
+	}
+	if _, err := l.path("polaris-20261212.zip"); err != nil {
+		t.Fatal(err)
 	}
 }

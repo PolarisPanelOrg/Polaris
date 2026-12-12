@@ -5,6 +5,7 @@ package panel
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -84,6 +85,7 @@ type Server struct {
 	lic                 atomic.Pointer[licenseState]        // license in effect (see license.go)
 	licKeys             []ed25519.PublicKey                 // overrides the built-in license keys (tests)
 	jwtKey              []byte                              // "jwt:"+SecretKey: signs new tokens
+	codeKey             []byte                              // HMAC key for e-mail code hashes, derived from SecretKey
 	jwtPrevKey          []byte                              // "jwt:"+SecretKeyPrevious, during a rotation; nil otherwise
 	jwtKid              string                              // kid of SecretKey, stamped on new tokens
 	jwtPrevKid          string                              // kid of SecretKeyPrevious, or ""
@@ -207,9 +209,10 @@ func New(cfg *Config, log *slog.Logger, web http.FileSystem) (*Server, error) {
 		return nil, err
 	}
 	lap("ca")
+	codeKeySum := sha256.Sum256([]byte("mailcode:" + cfg.SecretKey))
 	s := &Server{
 		cfg: cfg, st: st, ca: ca, log: log, hub: newHub(),
-		jwtKey: []byte("jwt:" + cfg.SecretKey), jwtKid: box.CurrentKid(),
+		jwtKey: []byte("jwt:" + cfg.SecretKey), codeKey: codeKeySum[:], jwtKid: box.CurrentKid(),
 		jwtPrevKid: box.PreviousKid(), rt: newRealtime(),
 		dirty: map[string]string{}, kick: make(chan struct{}, 1),
 		webFS: web, bg: context.Background(),
