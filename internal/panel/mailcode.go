@@ -2,6 +2,7 @@ package panel
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -57,9 +58,13 @@ func mailKey(purpose, addr string) string {
 	return "mailcode:" + purpose + ":" + hex.EncodeToString(h[:16])
 }
 
-func codeHash(addr, code string) string {
-	h := sha256.Sum256([]byte(addr + "\x00" + code))
-	return hex.EncodeToString(h[:])
+// codeHash HMACs the code under a key derived from the panel secret:
+// a 6-digit code is low-entropy, so a bare hash of it could be
+// brute-forced offline if the ephemeral store ever leaked.
+func (s *Server) codeHash(addr, code string) string {
+	m := hmac.New(sha256.New, s.codeKey)
+	m.Write([]byte(addr + "\x00" + code))
+	return hex.EncodeToString(m.Sum(nil))
 }
 
 func (s *Server) mailLoginOn() bool { return s.mailOn() }
@@ -217,7 +222,7 @@ func (s *Server) portalMailCode(c *gin.Context) {
 		return
 	}
 	code := randomCode()
-	if err := s.eph.put(key, mailCode{Hash: codeHash(addr, code), Sent: time.Now(), UserID: userID}, mailCodeTTL); err != nil {
+	if err := s.eph.put(key, mailCode{Hash: s.codeHash(addr, code), Sent: time.Now(), UserID: userID}, mailCodeTTL); err != nil {
 		serverError(c, err)
 		return
 	}
@@ -254,7 +259,7 @@ func (s *Server) checkMailCode(purpose, addr, code string) error {
 	var mc mailCode
 	ok := false
 	found := s.eph.update(key, &mc, func() ephAction {
-		if subtle.ConstantTimeCompare([]byte(mc.Hash), []byte(codeHash(addr, code))) == 1 {
+		if subtle.ConstantTimeCompare([]byte(mc.Hash), []byte(s.codeHash(addr, code))) == 1 {
 			ok = true
 			return ephDelete
 		}

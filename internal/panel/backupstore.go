@@ -94,11 +94,26 @@ type localStore struct{ dir string }
 
 func (l *localStore) where() string { return l.dir }
 
+// path resolves a backup name inside the store directory. Backup names
+// are bare file names; anything that would land outside (or in a
+// subdirectory of) the store is reported as not found, so a crafted
+// name from the API can never reach files elsewhere on disk.
+func (l *localStore) path(name string) (string, error) {
+	p := filepath.Join(l.dir, name)
+	if filepath.Dir(p) != filepath.Clean(l.dir) {
+		return "", errBackupNotFound
+	}
+	return p, nil
+}
+
 func (l *localStore) put(_ context.Context, name, path string) error {
 	if err := os.MkdirAll(l.dir, 0o700); err != nil {
 		return err
 	}
-	dst := filepath.Join(l.dir, name)
+	dst, err := l.path(name)
+	if err != nil {
+		return err
+	}
 	if _, err := os.Lstat(dst); err == nil {
 		return fmt.Errorf("%s 已存在", name)
 	}
@@ -149,7 +164,11 @@ func (l *localStore) list(context.Context) ([]backupFile, error) {
 }
 
 func (l *localStore) open(_ context.Context, name string) (io.ReadCloser, int64, error) {
-	f, err := os.Open(filepath.Join(l.dir, name))
+	p, err := l.path(name)
+	if err != nil {
+		return nil, 0, err
+	}
+	f, err := os.Open(p)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, 0, errBackupNotFound
@@ -165,7 +184,11 @@ func (l *localStore) open(_ context.Context, name string) (io.ReadCloser, int64,
 }
 
 func (l *localStore) remove(_ context.Context, name string) error {
-	err := os.Remove(filepath.Join(l.dir, name))
+	p, err := l.path(name)
+	if err != nil {
+		return err
+	}
+	err = os.Remove(p)
 	if os.IsNotExist(err) {
 		return errBackupNotFound
 	}

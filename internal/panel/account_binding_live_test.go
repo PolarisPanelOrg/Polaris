@@ -81,7 +81,7 @@ func TestLiveAccountBindingBrowser(t *testing.T) {
 			return
 		}
 		code := "123456"
-		if err = s.eph.put(mailKey("signin", registered.Email), mailCode{Hash: codeHash(registered.Email, code), Sent: time.Now()}, mailCodeTTL); err != nil {
+		if err = s.eph.put(mailKey("signin", registered.Email), mailCode{Hash: s.codeHash(registered.Email, code), Sent: time.Now()}, mailCodeTTL); err != nil {
 			http.Error(w, "code", 500)
 			return
 		}

@@ -109,7 +109,7 @@ func TestLiveUserPortalBrowser(t *testing.T) {
 				}
 				code := randomCode()
 				codes[addr] = code
-				if err := s.eph.put(mailKey(purpose, addr), mailCode{Hash: codeHash(addr, code), Sent: time.Now()}, mailCodeTTL); err != nil {
+				if err := s.eph.put(mailKey(purpose, addr), mailCode{Hash: s.codeHash(addr, code), Sent: time.Now()}, mailCodeTTL); err != nil {
 					t.Fatal(err)
 				}
 			}

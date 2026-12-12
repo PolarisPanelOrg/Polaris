@@ -293,7 +293,7 @@ func (s *Server) panelMailCode(c *gin.Context) {
 		return
 	}
 	code := randomCode()
-	if err := s.eph.put(key, mailCode{Hash: codeHash(addr, code), Sent: time.Now()}, mailCodeTTL); err != nil {
+	if err := s.eph.put(key, mailCode{Hash: s.codeHash(addr, code), Sent: time.Now()}, mailCodeTTL); err != nil {
 		serverError(c, err)
 		return
 	}
