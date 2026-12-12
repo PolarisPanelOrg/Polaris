@@ -124,28 +124,20 @@ func TestGameSpecDelivery(t *testing.T) {
 // game node as well: no shadow identities are pushed and the node
 // leaves the reachable set, until a user joins a group that reaches
 // the level.
-func TestGameSpecLevelGate(t *testing.T) {
+func TestGameSpecIgnoresNodeLevel(t *testing.T) {
 	s := newTestServer(t)
 	gameBatch2Fixture(t, s)
 	enableGameRole(t, s, "pubg-krjp")
+	// A game entitlement is its own grant path: raising the node's
+	// level does not withdraw it (grant paths are independent).
 	s.st.DB.Model(&store.Node{}).Where("id = ?", "n1").Update("level", 99)
-	if got := specUserIDs(specInboundUsers(t, s, "g-in")); len(got) != 0 {
-		t.Fatalf("gated node game users %v, want none", got)
+	if got := specUserIDs(specInboundUsers(t, s, "g-in")); !slices.Equal(got, []string{"u-traffic#game", "u-traffic-all#game"}) {
+		t.Fatalf("level-99 node game users %v, want the entitled users", got)
 	}
 	var ua store.User
 	s.st.DB.First(&ua, "id = ?", "u-traffic-all")
-	if reach, err := s.gameReachableNodes(&ua); err != nil || len(reach) != 0 {
-		t.Fatalf("gated reachable = %v, %v; want none", reach, err)
-	}
-	s.st.DB.Create(&store.Group{ID: "g99", Name: "g99", Level: 99})
-	s.st.DB.Create(&store.UserGroup{UserID: "u-traffic", GroupID: "g99"})
-	if got := specUserIDs(specInboundUsers(t, s, "g-in")); !slices.Equal(got, []string{"u-traffic#game"}) {
-		t.Fatalf("after promotion game users %v, want only u-traffic#game", got)
-	}
-	var ut store.User
-	s.st.DB.First(&ut, "id = ?", "u-traffic")
-	if reach, err := s.gameReachableNodes(&ut); err != nil || len(reach) != 1 {
-		t.Fatalf("promoted reachable = %v, %v; want one", reach, err)
+	if reach, err := s.gameReachableNodes(&ua); err != nil || len(reach) != 1 {
+		t.Fatalf("reachable = %v, %v; want the entitled node", reach, err)
 	}
 }
 
