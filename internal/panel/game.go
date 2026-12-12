@@ -390,7 +390,7 @@ func (s *Server) levelGateOK(userID string, nodeLevel int) bool {
 		return true
 	}
 	var n int64
-	s.st.DB.Raw(`SELECT COUNT(*) FROM user_groups ug JOIN "groups" g ON g.id = ug.group_id WHERE ug.user_id = ? AND g.level >= ?`, userID, nodeLevel).Scan(&n)
+	s.st.DB.Raw(`SELECT COUNT(*) FROM user_groups ug JOIN "groups" g ON g.id = ug.group_id WHERE ug.user_id = ? AND COALESCE(g.level, 0) >= ?`, userID, nodeLevel).Scan(&n)
 	return n > 0
 }
 
