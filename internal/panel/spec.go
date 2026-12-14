@@ -272,6 +272,9 @@ func (s *Server) BuildSpec(nodeID string) (*model.NodeSpec, error) {
 			if m.Protocol.Type == model.ProtoIKEv2 && m.Security.CertPEM == "" {
 				continue
 			}
+			if m.Protocol.Type == model.ProtoIPSec && m.Protocol.VPNPSK == "" {
+				continue
+			}
 		}
 		if slices.Contains(tunnelInbounds, m.ID) {
 			if tunnel, err := s.inboundTunnel(&m, m.ID); err != nil {
